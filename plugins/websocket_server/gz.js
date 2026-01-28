@@ -47,13 +47,18 @@ Gazebo.prototype.__proto__ = EventEmitter2.prototype;
 
 /// \brief Connect to the specified WebSocket.
 /// \param url - WebSocket URL for Gazebo HTTPServer
-Gazebo.prototype.connect = function(url, key) {
+Gazebo.prototype.connect = function (url, key) {
   var that = this;
 
   /// \brief Emits a 'connection' event on WebSocket connection.
   /// \param event - the argument to emit with the event.
   function onOpen(event) {
-    that.socket.send(buildMsg(['auth','','',key]));
+    // If no key is provided, skip authentication and directly request protos
+    if (!key || key === undefined || key === null) {
+      that.socket.send(buildMsg(["protos", '', '', '']));
+    } else {
+      that.socket.send(buildMsg(['auth', '', '', key]));
+    }
   }
 
   /// \brief Emits a 'close' event on WebSocket disconnection.
@@ -78,66 +83,66 @@ Gazebo.prototype.connect = function(url, key) {
       // Read the Blob as an array buffer
       var f = new FileReader();
 
-      f.onloadend = function(event) {
+      f.onloadend = function (event) {
         // This is the proto message data
         var contents = event.target.result;
         if (contents == "authorized") {
-          that.socket.send(buildMsg(["protos",'','','']));
+          that.socket.send(buildMsg(["protos", '', '', '']));
         }
+        // Handle protos data directly (when no auth is required)
         else if (contents !== "invalid") {
-          that.root = protobuf.parse(contents, {keepCase: true}).root;
+          that.root = protobuf.parse(contents, { keepCase: true }).root;
           that.isConnected = true;
           that.emit('connection', event);
 
           // Request the list of topics on start.
-          that.socket.send(buildMsg(['topics','','','']));
+          that.socket.send(buildMsg(['topics', '', '', '']));
 
           // Request the list of worlds on start.
           // \todo Switch this to a service call when this issue is
           // resolved:
           // https://github.com/gazebosim/gz-transport/issues/135
-          that.socket.send(buildMsg(['worlds','','','']));
+          that.socket.send(buildMsg(['worlds', '', '', '']));
         }
       };
 
       // Read the blob data as an array buffer.
       f.readAsText(_message.data);
-      return;
+    } else {
+      var f = new FileReader();
+      f.onloadend = function (event) {
+        // Decode as UTF-8 to get the header
+        var str = new TextDecoder("utf-8").decode(event.target.result);
+        const frameParts = str.split(',');
+        var msgType = that.root.lookup(frameParts[2]);
+        var buf = new Uint8Array(event.target.result);
+
+        // Decode the message. The "+3" in the slice accounts for the commas
+        // in the frame.
+        var msg = msgType.decode(
+          buf.slice(frameParts[0].length + frameParts[1].length +
+            frameParts[2].length + 3));
+
+        // Handle the topic list special case.
+        if (frameParts[1] == 'topics') {
+          that.topics = msg.data;
+        } else if (frameParts[1] == 'scene') {
+          that.emit('scene', msg);
+        } else if (frameParts[1] == 'worlds') {
+          that.worlds = msg.data;
+          that.emit('worlds', that.worlds);
+
+          // Request the scene for the first world.
+          // that.socket.send(buildMsg(['scene',that.worlds[0],'','']));
+        } else {
+          // This will pass along the message on the appropriate topic.
+          that.emit(frameParts[1], msg);
+        }
+      };
+      // Read the blob data as an array buffer.
+      f.readAsArrayBuffer(_message.data);
     }
-
-    var f = new FileReader();
-    f.onloadend = function(event) {
-      // Decode as UTF-8 to get the header
-      var str = new TextDecoder("utf-8").decode(event.target.result);
-      const frameParts = str.split(',');
-      var msgType = that.root.lookup(frameParts[2]);
-      var buf = new Uint8Array(event.target.result);
-
-      // Decode the message. The "+3" in the slice accounts for the commas
-      // in the frame.
-      var msg = msgType.decode(
-        buf.slice(frameParts[0].length + frameParts[1].length +
-          frameParts[2].length+3));
-
-      // Handle the topic list special case.
-      if (frameParts[1] == 'topics') {
-        that.topics = msg.data;
-      } else if (frameParts[1] == 'scene') {
-        that.emit('scene', msg);
-      } else if (frameParts[1] == 'worlds') {
-        that.worlds = msg.data;
-        that.emit('worlds', that.worlds);
-
-        // Request the scene for the first world.
-        // that.socket.send(buildMsg(['scene',that.worlds[0],'','']));
-      } else {
-        // This will pass along the message on the appropriate topic.
-        that.emit(frameParts[1], msg);
-      }
-    }
-    // Read the blob data as an array buffer.
-    f.readAsArrayBuffer(_message.data);
-  }
+  };
 
   this.socket = new WebSocket(url);
   this.socket.onopen = onOpen;
@@ -148,16 +153,16 @@ Gazebo.prototype.connect = function(url, key) {
 
 /// \brief Send a message to the websocket server
 /// \param[in] _msg Message to send
-Gazebo.prototype.sendMsg = function(_msg) {
+Gazebo.prototype.sendMsg = function (_msg) {
   var that = this;
 
-  var emitter = function(msg){
+  var emitter = function (msg) {
     that.socket.send(msg);
   };
 
   // Wait for a connection before sending the message.
   if (!this.isConnected) {
-    that.on('connection', function() {
+    that.on('connection', function () {
       emitter(_msg);
     });
   } else {
@@ -184,10 +189,10 @@ Topic.prototype.__proto__ = EventEmitter2.prototype
 // will be called with the message object.
 // \param[in] callback - function with the following params:
 //   * message - the published message
-Topic.prototype.subscribe = function(_callback) {
+Topic.prototype.subscribe = function (_callback) {
   var that = this;
 
-  var emitter = function(_cb) {
+  var emitter = function (_cb) {
     // Register the callback with the topic name
     that.gz.on(that.name, _cb);
 
@@ -196,7 +201,7 @@ Topic.prototype.subscribe = function(_callback) {
   }
 
   if (!this.gz.isConnected) {
-    this.gz.on('connection', function() {
+    this.gz.on('connection', function () {
       emitter(_callback);
     });
   } else {
